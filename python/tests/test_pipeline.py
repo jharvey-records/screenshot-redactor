@@ -110,3 +110,15 @@ def test_face_tiles_cover_image():
     assert tile_starts(500, 640, 512) == [0]
     starts = tile_starts(1604, 640, 512)
     assert starts[0] == 0 and starts[-1] + 640 == 1604
+
+
+def test_merge_keeps_overlapping_ner_spans():
+    from redactor.pipeline import _merge_line_spans
+    from redactor.types import TextSpan
+
+    text = ".../slayers/Summers, Buffy/1999/Performance Review.xlsx"
+    token = TextSpan(text.index("Buffy"), text.index(" Review"), "POSSIBLE_SECRET", "secrets")
+    name = TextSpan(text.index("Summers"), text.index("/1999"), "PERSON", "person")
+    inside = TextSpan(text.index("1999"), text.index("1999") + 4, "DATE", "dates")
+    merged = _merge_line_spans([token], [name, inside])
+    assert name in merged and inside not in merged

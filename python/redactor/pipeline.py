@@ -41,11 +41,13 @@ class ScanResult:
 
 
 def _merge_line_spans(rule_spans: list[TextSpan], ner_spans: list[TextSpan]) -> list[TextSpan]:
-    kept = list(rule_spans)
-    for s in ner_spans:
-        if all(s.end <= k.start or s.start >= k.end for k in kept):
-            kept.append(s)
-    return sorted(kept, key=lambda s: s.start)
+    """Keep NER spans that overlap a rule span; skip only those a rule span fully covers.
+
+    Dropping overlapping NER spans leaked names: in `.../Summers, Buffy/1999/Performance Review.xlsx`
+    the random-token rule matched `Buffy/1999/Performance`, so the NER hit `Summers, Buffy` was
+    dropped and `Summers,` stayed visible.
+    """
+    return rules.union_spans(rule_spans, ner_spans)
 
 
 def scan(image: np.ndarray, categories: Iterable[str] = DEFAULT_CATEGORIES,

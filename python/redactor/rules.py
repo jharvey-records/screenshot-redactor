@@ -243,9 +243,102 @@ def extend_secret(text: str, end: int, max_chunks: int = 4) -> int:
     return end
 
 
+# ---------------------------------------------------------------- labelled secrets, whole value
+# Upstream's label list, plus `pessword` / `passw0rd` (Tesseract misreads `a` and `o`).
+_SECRET_LABEL = (
+    r"(?<![A-Za-z])(?:p[ae]ss(?:w[o0]rd|wd|code|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|"
+    r"private[_-]?key|client[_-]?secret|credentials?)(?:[_-][A-Za-z0-9]+)*"
+)
+_OPEN_Q = "\"'“”‘’`"  # OCR turns straight quotes into curly ones or backticks
+# A closing quote after the label is also misread as `*` or `™`.
+_LABEL_END = f"[{_OPEN_Q}*™]"
+#: A labelled secret's value, taken whole. The PASSWORD_OR_SECRET rule's value is
+#: `[^\s"',;]{4,}`, so a password containing `;` `,` `'` or `"` is cut at that character
+#: (`"abc;def"` leaves `def` visible) and one whose first run is under 4 characters
+#: (`"ab;cdefgh"`) isn't matched at all.
+#: - quoted: everything up to the closing quote that ends the value (followed by a delimiter,
+#:   a comment or end of line), so any character, spaces included, is covered;
+#: - quote opened but not closed as above (OCR dropped it, or a comment follows): rest of the line;
+#: - unquoted: up to whitespace; `,` `;` are kept unless they end the value (followed by
+#:   whitespace, end of line or a `Key=` pair, as in connection strings).
+#: OCR reads `Password: x` as `Password; x`, so `;` is accepted as the separator, but then the
+#: value's first chunk must look like a secret (so `password; then sign in` isn't matched).
+LABELLED_SECRET = uregex.compile(
+    rf"{_SECRET_LABEL}\s*{_LABEL_END}?\s*(?P<sep>[:=;])\s*(?:"
+    rf"[{_OPEN_Q}](?P<q>.+?)[{_OPEN_Q}](?=\s*(?:[,;}}\])]|//|#|$))"
+    rf"|[{_OPEN_Q}](?P<rest>.+?)[\s,;{_OPEN_Q}]*$"
+    rf"|(?P<bare>(?:[^\s,;]|[,;](?![\s,;]|$|[A-Za-z_][\w .-]*=))+))",
+    uregex.IGNORECASE,
+)
+
+
+def _secret_chunk(chunk: str) -> bool:
+    """Like secret_like_chunk, but a chunk with any punctuation counts whatever its length."""
+    return any(not c.isalnum() for c in chunk) or secret_like_chunk(chunk)
+
+
+def labelled_secret_spans(text: str) -> list[TextSpan]:
+    out = []
+    for m in LABELLED_SECRET.finditer(text):
+        g = next(k for k in ("q", "rest", "bare") if m.group(k) is not None)
+        start, end = m.start(g), m.end(g)
+        value = text[start:end]
+        if not value.strip() or not secret_value_ok(value.strip()):
+            continue
+        if m.group("sep") == ";" and not _secret_chunk(value.split()[0]):
+            continue
+        if g == "bare":
+            # Passwords can contain spaces, and OCR inserts them around punctuation.
+            while (n := uregex.match(r" {1,2}(\S+?)[,;]?(?=\s|$)", text[end:])) and _secret_chunk(n.group(1)):
+                end += n.end(1)
+        out.append(TextSpan(start, end, "PASSWORD_OR_SECRET", "secrets", 0.9, "rule"))
+    return out
+
+
+# ---------------------------------------------------------------- "Surname, Firstname" path segments
+_NAME_CHARS = r"[\p{L}\p{M}'’\-]"
+# The first name may start lowercase: OCR misreads case (e.g. "willow"), and NER then trims a
+# lowercase word off the edge of a name, leaving it visible.
+_SURNAME_FIRST = rf"\p{{Lu}}{_NAME_CHARS}+\s*,\s*\p{{L}}{_NAME_CHARS}+(?:\s+\p{{Lu}}{_NAME_CHARS}*\.?)?"
+_SEP = r"[/\\>›»|]"
+#: A whole path / breadcrumb segment of the form "Surname, Firstname [Middle]". Needs a separator
+#: on at least one side so ordinary "Edit, View" text isn't matched. Expect some over-redaction
+#: of non-name segments like `/Reports, archive`.
+PATH_SURNAME_FIRST = uregex.compile(
+    rf"(?:(?<={_SEP})\s*({_SURNAME_FIRST})(?=\s*(?:{_SEP}|$))"
+    rf"|^\s*({_SURNAME_FIRST})(?=\s*{_SEP}))"
+)
+
+
+def path_person_spans(text: str) -> list[TextSpan]:
+    """Deterministic backstop for folder names like `/Summers, Buffy/` (NER confidence varies)."""
+    out = []
+    for m in PATH_SURNAME_FIRST.finditer(text):
+        g = 1 if m.group(1) else 2
+        out.append(TextSpan(m.start(g), m.end(g), "PERSON", "person", 0.9, "rule"))
+    return out
+
+
+def union_spans(base: list[TextSpan], extra: Iterable[TextSpan]) -> list[TextSpan]:
+    """Add each extra span unless one already kept fully covers it.
+
+    Redaction is a union of regions, so overlapping spans are harmless; dropping an overlapping
+    span instead can leave part of a value visible.
+    """
+    kept = list(base)
+    for s in extra:
+        if not any(k.start <= s.start and s.end <= k.end for k in kept):
+            kept.append(s)
+    return sorted(kept, key=lambda s: (s.start, s.end))
+
+
 def find_spans(text: str, categories: Iterable[str] | None = None,
                custom_terms: Iterable[str] = ()) -> list[TextSpan]:
-    """Return non-overlapping sensitive spans in ``text``."""
+    """Return sensitive spans in ``text``.
+
+    Rule matches are resolved to non-overlapping spans; whole labelled-secret values and
+    "Surname, Firstname" path segments are then added on top, so they may overlap others.
+    """
     wanted = set(categories) if categories is not None else None
     candidates: list[TextSpan] = []
     priority: dict[int, int] = {}
@@ -279,7 +372,13 @@ def find_spans(text: str, categories: Iterable[str] | None = None,
         if looks_random(m.group()):
             add(TextSpan(m.start(), m.end(), "POSSIBLE_SECRET", "secrets", 0.7), len(RULES))
 
-    return _resolve_overlaps(candidates, priority)
+    spans = _resolve_overlaps(candidates, priority)
+    # Added after overlap resolution so another rule (e.g. a random-token match) can't swallow them.
+    if wanted is None or "secrets" in wanted:
+        spans = union_spans(spans, labelled_secret_spans(text))
+    if wanted is None or "person" in wanted:
+        spans = union_spans(spans, path_person_spans(text))
+    return spans
 
 
 def _resolve_overlaps(spans: list[TextSpan], priority: dict[int, int]) -> list[TextSpan]:

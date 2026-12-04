@@ -1,5 +1,22 @@
 # 🕶️ Screenshot Redactor
 
+> **This is a fork** of [cleanroom-ai/screenshot-redactor](https://github.com/cleanroom-ai/screenshot-redactor),
+> used as the shared redaction pipeline for pikvm-privacy, computer-control-privacy and
+> browser-automation-privacy. Changes are made in the **Python** pipeline only (`python/redactor/`);
+> the browser version in `web/` is unchanged. To pull in upstream:
+> `git remote add upstream https://github.com/cleanroom-ai/screenshot-redactor.git && git fetch upstream && git merge upstream/main`.
+>
+> Changes in this fork (with tests in `python/tests/`):
+> - **Whole labelled-secret values** (`rules.labelled_secret_spans`): `password: x`, `"api_key": "x"` and
+>   similar cover the entire value, including `;` `,` `'` `"` and spaces inside it (upstream stopped at
+>   the first of these, leaving the rest visible). Unquoted values stop at a connection-string `;Key=`.
+>   Tolerates OCR misreads: `Password;` for `Password:`, `pessword`, and a closing quote read as `*` or `™`.
+> - **"Surname, Firstname" path segments** (`rules.path_person_spans`): folder/breadcrumb segments like
+>   `/Summers, Buffy/` are redacted as person names.
+> - **NER spans overlapping rule spans are kept** (`pipeline._merge_line_spans`, `rules.union_spans`):
+>   upstream dropped them, which left part of a name visible. `find_spans` may therefore return
+>   overlapping spans; redaction is a union of regions.
+
 <p align="center">
   <img src="web/assets/icon.svg" width="128" height="128" alt="Screenshot Redactor logo">
 </p>

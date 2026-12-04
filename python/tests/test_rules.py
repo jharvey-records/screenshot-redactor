@@ -137,3 +137,59 @@ def test_person_rules(text, name):
                                   "Hi Team, quick update", "Sprint Planning Mon 10:00", "Shift+Enter starts a new line."])
 def test_no_person_false_positive(text):
     assert find_spans(text, ["person"]) == []
+
+
+# ---- fork: whole labelled-secret values (punctuation inside), OCR misreads, path names ----
+def _redacted(text, **kw):
+    """`text` with every span replaced by `#`, so overlapping spans are easy to assert on."""
+    chars = list(text)
+    for s in find_spans(text, **kw):
+        chars[s.start:s.end] = "#" * (s.end - s.start)
+    return "".join(chars)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ('"password": "abc;rastnn128"', '"password": "#############"'),
+    ('"password": "ab;cdefgh",', '"password": "#########",'),
+    ('"password": "a,b\'c\\"d e f!@#$%^&*()"', '"password": "' + "#" * 22 + '"'),
+    ('"password": "x"y;z", "user": "bob"', '"password": "#####", "user": "bob"'),
+    ("password = 'p@ss;w,rd'  # comment", "password = '#########'  # comment"),
+    ("Password: kd;9Fz,Qw", "Password: #########"),
+    ("Server=db;User Id=sa;Password=Pw;7x,Kq2;Database=prod;",
+     "Server=db;User Id=sa;Password=#########;Database=prod;"),
+    ("API_KEY=Zt|8<k>{q}[w]~e", "API_KEY=###############"),
+    ('"token": "a b;c d,e f"', '"token": "###########"'),
+    ('"secret": ";;start;with;semis"', '"secret": "##################"'),
+    ('"password": “abc;def”', '"password": ' + "#" * 8 + "”"),
+    # OCR misreads: `:` as `;`, `password` as `pessword`, closing quote as `*` / `™`
+    ("Password; kd;9Fz,Qw", "Password; #########"),
+    ('“pessword": “abc;def12"', '“pessword": “#########"'),
+    ('“token*: “a bi¢ d.e f*', '“token*: “' + "#" * 12),
+    ('"secret™: “;;startiwithisemis"', '"secret™: “##################"'),
+])
+def test_labelled_secret_whole_value(text, expected):
+    assert _redacted(text, categories=["secrets"]) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Enter your password; then sign in",
+    "Forgot password; reset it",
+    "Enter your password, then continue",
+    "compass: north",
+    "password: null",
+])
+def test_labelled_secret_no_false_positives(text):
+    assert _redacted(text, categories=["secrets"]) == text
+
+
+@pytest.mark.parametrize("text,name", [
+    (".../slayers/Summers, Buffy/1999/Performance Review.xlsx", "Summers, Buffy"),
+    ("Home > Rosenberg, willow > Notes", "Rosenberg, willow"),
+    ("Giles, Rupert E. | Library", "Giles, Rupert E."),
+])
+def test_path_surname_first(text, name):
+    assert ("PERSON", name) in labels(text)
+
+
+def test_path_surname_first_needs_separator():
+    assert not [s for s in find_spans("File, Edit, View") if s.label == "PERSON"]
