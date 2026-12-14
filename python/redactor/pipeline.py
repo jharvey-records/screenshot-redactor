@@ -9,21 +9,14 @@ from typing import Iterable
 import numpy as np
 
 from . import ner, rules
-from .layout import OCRLine, group_rows, labelled_values, row_span_polygon, span_polygon
+from .propagate import KnownTerms, propagate_spans
+from .layout import OCRLine, group_rows, labelled_values, row_span_polygon
 from .redact import apply_redactions
 from .types import DEFAULT_CATEGORIES, Detection, TextSpan
 
 TEXT_CATEGORIES = {"secrets", "contact", "financial", "government_id", "network",
                    "person", "location", "dates", "custom"}
 NER_CATEGORIES = {"person", "location", "dates", "government_id", "financial", "contact"}
-
-
-def _overlap(a, b) -> bool:
-    ax0, ay0 = min(p[0] for p in a), min(p[1] for p in a)
-    ax1, ay1 = max(p[0] for p in a), max(p[1] for p in a)
-    bx0, by0 = min(p[0] for p in b), min(p[1] for p in b)
-    bx1, by1 = max(p[0] for p in b), max(p[1] for p in b)
-    return min(ax1, bx1) > max(ax0, bx0) and min(ay1, by1) > max(ay0, by0)
 
 
 @dataclass
@@ -52,8 +45,14 @@ def _merge_line_spans(rule_spans: list[TextSpan], ner_spans: list[TextSpan]) -> 
 
 def scan(image: np.ndarray, categories: Iterable[str] = DEFAULT_CATEGORIES,
          custom_terms: Iterable[str] = (), use_ner: bool = True,
-         ner_threshold: float = 0.5, lines: list[OCRLine] | None = None) -> ScanResult:
-    """Find every sensitive region in an RGB uint8 image."""
+         ner_threshold: float = 0.5, lines: list[OCRLine] | None = None,
+         known: KnownTerms | None = None) -> ScanResult:
+    """Find every sensitive region in an RGB uint8 image.
+
+    A string flagged anywhere is redacted everywhere it appears. Pass the same ``known`` to
+    successive scans to keep redacting it on later screens too; by default only this screen's
+    detections are used.
+    """
     cats = set(categories)
     terms = [t for t in custom_terms if t and t.strip()]
     if terms:
@@ -82,17 +81,22 @@ def scan(image: np.ndarray, categories: Iterable[str] = DEFAULT_CATEGORIES,
             ner_used = ner.available()
         timings["ner"] = time.perf_counter() - t
 
-        for idx, row in enumerate(rows):
-            spans = _merge_line_spans(rules.find_spans(row.text, cats, terms), ner_spans.get(idx, []))
-            for s in spans:
-                add(category=s.category, label=s.label, polygon=row_span_polygon(row, s.start, s.end),
-                    score=s.score, source=s.source, text=row.text[s.start:s.end])
+        spans = {idx: _merge_line_spans(rules.find_spans(row.text, cats, terms), ner_spans.get(idx, []))
+                 for idx, row in enumerate(rows)}
 
         if "secrets" in cats:
+            # A value box next to a "Password:" box; added as a span on its row so it is learned too.
             for line in labelled_values(lines, rules.SECRET_LABEL_ONLY):
-                if not any(_overlap(d.polygon, line.polygon) for d in detections):
-                    add(category="secrets", label="PASSWORD_OR_SECRET", score=0.9, source="rule",
-                        polygon=span_polygon(line, 0, len(line.text)), text=line.text)
+                idx, offset = next((i, o) for i, r in enumerate(rows) for l, o in r.parts if l is line)
+                end = offset + len(line.text)
+                if not any(s.start < end and offset < s.end for s in spans[idx]):
+                    spans[idx] = spans[idx] + [TextSpan(offset, end, "PASSWORD_OR_SECRET", "secrets", 0.9, "rule")]
+
+        spans = propagate_spans([r.text for r in rows], spans, known if known is not None else KnownTerms())
+        for idx, row in enumerate(rows):
+            for s in spans.get(idx, []):
+                add(category=s.category, label=s.label, polygon=row_span_polygon(row, s.start, s.end),
+                    score=s.score, source=s.source, text=row.text[s.start:s.end])
     else:
         lines, ner_used = [], False
 
