@@ -191,5 +191,20 @@ def test_path_surname_first(text, name):
     assert ("PERSON", name) in labels(text)
 
 
+@pytest.mark.parametrize("text,segment", [
+    # Several people in one folder; the last name was left visible when NER missed it.
+    ("Summers, Buffy, Giles, Rupert & ROSENBERG, Willow/", "Summers, Buffy, Giles, Rupert & ROSENBERG, Willow"),
+    ("/Harris, Xander and Chase, Cordelia/", "Harris, Xander and Chase, Cordelia"),
+    ("/Osbourne, Daniel; Maclay, Tara/2003", "Osbourne, Daniel; Maclay, Tara"),
+    # OCR joins a report table's columns into one row, so the path follows other text.
+    ("12/14/2026 6:53:44 AM Folder Summers, Buffy & ROSENBERG, Willow/ The default storage account",
+     "Summers, Buffy & ROSENBERG, Willow"),
+    ("6:53:44 AM Folder Giles, Rupert/ The default storage account", "Giles, Rupert"),
+])
+def test_path_surname_first_lists(text, segment):
+    assert ("PERSON", segment) in labels(text)
+
+
 def test_path_surname_first_needs_separator():
     assert not [s for s in find_spans("File, Edit, View") if s.label == "PERSON"]
+    assert not [s for s in find_spans("Folder Summers, Buffy & Rosenberg, Willow") if s.label == "PERSON"]

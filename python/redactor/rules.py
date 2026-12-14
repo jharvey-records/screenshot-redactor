@@ -301,12 +301,17 @@ _NAME_CHARS = r"[\p{L}\p{M}'’\-]"
 # lowercase word off the edge of a name, leaving it visible.
 _SURNAME_FIRST = rf"\p{{Lu}}{_NAME_CHARS}+\s*,\s*\p{{L}}{_NAME_CHARS}+(?:\s+\p{{Lu}}{_NAME_CHARS}*\.?)?"
 _SEP = r"[/\\>›»|]"
-#: A whole path / breadcrumb segment of the form "Surname, Firstname [Middle]". Needs a separator
-#: on at least one side so ordinary "Edit, View" text isn't matched. Expect some over-redaction
-#: of non-name segments like `/Reports, archive`.
+# Several people in one folder name: "Smith, John & Brown, Ann", "A, B; C, D", "A, B and C, D".
+_JOIN = r"(?:\s*(?:[,;&+]|\band\b)\s*|\s+)"
+_NAME_LIST = rf"{_SURNAME_FIRST}(?:{_JOIN}{_SURNAME_FIRST})*"
+#: A whole path / breadcrumb segment of one or more "Surname, Firstname [Middle]" names. Needs a
+#: separator on at least one side so ordinary "Edit, View" text isn't matched. The segment may
+#: follow other text on its row (OCR joins a table's columns: "Folder Summers, Buffy & ROSENBERG, Willow/"),
+#: but then needs the separator after it. Expect some over-redaction of non-name segments like
+#: `/Reports, archive`.
 PATH_SURNAME_FIRST = uregex.compile(
-    rf"(?:(?<={_SEP})\s*({_SURNAME_FIRST})(?=\s*(?:{_SEP}|$))"
-    rf"|^\s*({_SURNAME_FIRST})(?=\s*{_SEP}))"
+    rf"(?:(?<={_SEP})\s*({_NAME_LIST})(?=\s*(?:{_SEP}|$))"
+    rf"|(?:^|(?<=\s))({_NAME_LIST})(?=\s*{_SEP}))"
 )
 
 
