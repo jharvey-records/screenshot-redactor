@@ -200,6 +200,12 @@ def test_path_surname_first(text, name):
     ("12/14/2026 6:53:44 AM Folder Summers, Buffy & ROSENBERG, Willow/ The default storage account",
      "Summers, Buffy & ROSENBERG, Willow"),
     ("6:53:44 AM Folder Giles, Rupert/ The default storage account", "Giles, Rupert"),
+    # "SURNAME Firstname Middle": NER trims lowercase given names and can miss a caps surname.
+    ("ROSENBERG Willow Danielle; MACLAY Tara jane/", "ROSENBERG Willow Danielle; MACLAY Tara jane"),
+    ("SUMMERS Joyce-Ann Marie and SUMMERS Buffy Anne dawn/ The default storage account",
+     "SUMMERS Joyce-Ann Marie and SUMMERS Buffy Anne dawn"),
+    ("/HARRIS Alexander/", "HARRIS Alexander"),
+    ("WYNDAM-PRYCE, Wesley Wilfred Ignatius/", "WYNDAM-PRYCE, Wesley Wilfred Ignatius"),
 ])
 def test_path_surname_first_lists(text, segment):
     assert ("PERSON", segment) in labels(text)
@@ -208,3 +214,4 @@ def test_path_surname_first_lists(text, segment):
 def test_path_surname_first_needs_separator():
     assert not [s for s in find_spans("File, Edit, View") if s.label == "PERSON"]
     assert not [s for s in find_spans("Folder Summers, Buffy & Rosenberg, Willow") if s.label == "PERSON"]
+    assert not [s for s in find_spans("NEW Copy completed") if s.label == "PERSON"]

@@ -297,18 +297,24 @@ def labelled_secret_spans(text: str) -> list[TextSpan]:
 
 # ---------------------------------------------------------------- "Surname, Firstname" path segments
 _NAME_CHARS = r"[\p{L}\p{M}'’\-]"
-# The first name may start lowercase: OCR misreads case (e.g. "willow"), and NER then trims a
+# Given names may start lowercase: OCR misreads case (e.g. "willow"), and NER then trims a
 # lowercase word off the edge of a name, leaving it visible.
-_SURNAME_FIRST = rf"\p{{Lu}}{_NAME_CHARS}+\s*,\s*\p{{L}}{_NAME_CHARS}+(?:\s+\p{{Lu}}{_NAME_CHARS}*\.?)?"
+_GIVEN = rf"\p{{L}}{_NAME_CHARS}*\.?"
+_SURNAME_FIRST = rf"\p{{Lu}}{_NAME_CHARS}+\s*,\s*\p{{L}}{_NAME_CHARS}+(?:\s+\p{{Lu}}{_NAME_CHARS}*\.?){{0,3}}"
+# Records systems also write "SURNAME Firstname Middle": an all-caps surname, no comma. Not a
+# timestamp's AM/PM, which OCR joins onto the next column ("6:53 AM Folder SMITH John/").
+_CAPS_SURNAME_FIRST = rf"(?![AP]\.?M\b)\p{{Lu}}[\p{{Lu}}\p{{M}}'’\-]+(?:\s+{_GIVEN}){{1,3}}"
+_PERSON = rf"(?:{_SURNAME_FIRST}|{_CAPS_SURNAME_FIRST})"
 _SEP = r"[/\\>›»|]"
 # Several people in one folder name: "Smith, John & Brown, Ann", "A, B; C, D", "A, B and C, D".
 _JOIN = r"(?:\s*(?:[,;&+]|\band\b)\s*|\s+)"
-_NAME_LIST = rf"{_SURNAME_FIRST}(?:{_JOIN}{_SURNAME_FIRST})*"
-#: A whole path / breadcrumb segment of one or more "Surname, Firstname [Middle]" names. Needs a
-#: separator on at least one side so ordinary "Edit, View" text isn't matched. The segment may
-#: follow other text on its row (OCR joins a table's columns: "Folder Summers, Buffy & ROSENBERG, Willow/"),
-#: but then needs the separator after it. Expect some over-redaction of non-name segments like
-#: `/Reports, archive`.
+_NAME_LIST = rf"{_PERSON}(?:{_JOIN}{_PERSON})*"
+#: A whole path / breadcrumb segment of one or more "Surname, Firstname [Middle]" or
+#: "SURNAME Firstname [Middle]" names. Needs a separator on at least one side so ordinary
+#: "Edit, View" text isn't matched. The segment may follow other text on its row (OCR joins a
+#: table's columns: "Folder Summers, Buffy & ROSENBERG Willow/"), but then needs the separator
+#: after it. Expect some over-redaction of non-name segments like `/Reports, archive` or
+#: `/HR Policies/`.
 PATH_SURNAME_FIRST = uregex.compile(
     rf"(?:(?<={_SEP})\s*({_NAME_LIST})(?=\s*(?:{_SEP}|$))"
     rf"|(?:^|(?<=\s))({_NAME_LIST})(?=\s*{_SEP}))"
